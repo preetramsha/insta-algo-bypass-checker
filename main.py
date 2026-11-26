@@ -52,14 +52,30 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         return
 
     # Render Terminal Report
-    risk_score = results["risk_score"]
-    risk_color = "red" if risk_score >= 0.65 else "yellow" if risk_score >= 0.35 else "green"
+    similarity = results["similarity_index"]
+    verdict_code = results["verdict_code"]
+    risk_color = {"strong_overlap": "red", "mixed": "yellow"}.get(verdict_code, "green")
 
-    summary_table = Table(title="8-Layer Detection Matrix", show_header=True, header_style="bold magenta")
-    summary_table.add_column("Layer / Signal", style="cyan", width=30)
-    summary_table.add_column("Similarity / Metric", justify="center", width=26)
-    summary_table.add_column("Threshold", justify="center", width=12)
-    summary_table.add_column("Result", justify="center", width=14)
+    evidence_labels = {
+        "match": ("match", "bold red"),
+        "partial": ("partial", "yellow"),
+        "penalty": ("penalty", "magenta"),
+        "coincidence": ("no overlap", "dim"),
+        "clear": ("clear", "green"),
+        "insufficient": ("n/a", "dim"),
+    }
+
+    def evidence_cell(key: str) -> str:
+        grade = results["evidence"][key]["grade"]
+        label, style = evidence_labels.get(grade, (grade, "white"))
+        return f"[{style}]{label}[/{style}]"
+
+    summary_table = Table(title="8-Layer Signal Matrix", show_header=True, header_style="bold magenta")
+    summary_table.add_column("Layer / Signal", style="cyan", width=28)
+    summary_table.add_column("Similarity / Metric", justify="center", width=24)
+    summary_table.add_column("Threshold", justify="center", width=13)
+    summary_table.add_column("Result", justify="center", width=12)
+    summary_table.add_column("Evidence", justify="center", width=13)
 
     # 1. Exact MD5
     m_exact = results["layers"]["exact_duplicate"]["matched"]
@@ -67,7 +83,8 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         "1. Exact Duplicate (MD5)",
         "Identical" if m_exact else "Different",
         "N/A",
-        "[red]MATCHED[/red]" if m_exact else "[green]CLEARED[/green]"
+        "[red]MATCHED[/red]" if m_exact else "[green]CLEARED[/green]",
+        evidence_cell("exact_duplicate")
     )
 
     # 2. TMK + PDQF Video
@@ -77,7 +94,8 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         "2. TMK + PDQF Video Kernel",
         tmk_val,
         ">= 0.72",
-        "[red]FLAGGED[/red]" if tmk["matched"] else "[green]CLEARED[/green]"
+        "[red]MATCH[/red]" if tmk["matched"] else "[green]CLEARED[/green]",
+        evidence_cell("tmk_pdqf_video")
     )
 
     # 3. Audio Spectral Peaks
@@ -87,7 +105,8 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         "3. Audio Fingerprint (Peaks)",
         aud_val,
         ">= 0.25",
-        "[red]FLAGGED[/red]" if audio["matched"] else "[green]CLEARED[/green]"
+        "[red]MATCH[/red]" if audio["matched"] else "[green]CLEARED[/green]",
+        evidence_cell("audio_spectral_peaks")
     )
 
     # 4. Semantic Vision
@@ -97,7 +116,8 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         "4. Visual Semantic Embeddings",
         sem_val,
         ">= 0.72",
-        "[red]FLAGGED[/red]" if sem["matched"] else "[green]CLEARED[/green]"
+        "[red]MATCH[/red]" if sem["matched"] else "[green]CLEARED[/green]",
+        evidence_cell("semantic_vision")
     )
 
     # 5. ASR Narration Cadence
@@ -107,7 +127,8 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         "5. Spoken-Word / ASR Cadence",
         asr_val,
         ">= 0.70",
-        "[red]FLAGGED[/red]" if asr["matched"] else "[green]CLEARED[/green]"
+        "[red]MATCH[/red]" if asr["matched"] else "[green]CLEARED[/green]",
+        evidence_cell("spoken_cadence_asr")
     )
 
     # 6. Watermarks
@@ -117,7 +138,8 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         "6. Watermark / Wordmark",
         wm_val[:26],
         "Corner ROI",
-        "[red]FLAGGED[/red]" if wm["has_watermark"] else "[green]CLEARED[/green]"
+        "[red]FLAGGED[/red]" if wm["has_watermark"] else "[green]CLEARED[/green]",
+        evidence_cell("visual_presentation")
     )
 
     # 7. Aspect Ratio / Padding
@@ -127,35 +149,41 @@ def main(original_video: str, candidate_video: str, json_out: bool):
         "7. Aspect Ratio / Padding",
         pad_val,
         "9:16 Full",
-        "[red]PENALTY[/red]" if pad["has_padding"] else "[green]CLEARED[/green]"
+        "[yellow]PENALTY[/yellow]" if pad["has_padding"] else "[green]CLEARED[/green]",
+        evidence_cell("aspect_ratio_padding")
     )
 
     # 8. Metadata / Scraper
     meta = results["layers"]["metadata_provenance"]
-    meta_val = meta["encoder"][:20] if not meta["is_suspicious_origin"] else "Scraper/Lavf Tag"
+    meta_level = meta.get("suspicion_level", "none")
+    meta_val = meta["encoder"][:20] if meta_level == "none" else f"Provenance: {meta_level}"
     summary_table.add_row(
         "8. Provenance & Container",
         meta_val,
         "Native Tags",
-        "[red]FLAGGED[/red]" if meta["is_suspicious_origin"] else "[green]CLEARED[/green]"
+        "[red]FLAGGED[/red]" if meta_level == "strong" else "[yellow]NOTED[/yellow]" if meta_level == "weak" else "[green]CLEARED[/green]",
+        evidence_cell("metadata_provenance")
     )
 
     console.print(summary_table)
 
-    # Policy Assessment Panel
+    # Similarity + evidence panel (deliberately not framed as a platform verdict)
     verdict_text = (
-        f"[bold {risk_color}]VERDICT: {results['verdict']}[/bold {risk_color}]\n"
-        f"Overall Detection Risk Index: [bold {risk_color}]{risk_score*100:.1f}%[/bold {risk_color}]\n\n"
+        f"[bold {risk_color}]{results['verdict']}[/bold {risk_color}]\n"
+        f"Similarity index: [bold {risk_color}]{similarity*100:.1f}%[/bold {risk_color}] "
+        f"| Independent signals: [bold]{len(results['flagged_reasons'])}[/bold]\n"
+        "[dim]Similarity is weighted overlap with the supplied original, not a probability and "
+        "not a prediction of Instagram enforcement.[/dim]\n\n"
     )
 
     if results["flagged_reasons"]:
-        verdict_text += "[bold red]Active Enforcement Triggers:[/bold red]\n"
+        verdict_text += "[bold red]Signals that fired:[/bold red]\n"
         for reason in results["flagged_reasons"]:
             verdict_text += f"  • [red]{reason}[/red]\n"
     else:
-        verdict_text += "[bold green]No algorithmic triggers fired. Candidate qualifies as a transformative edit.[/bold green]\n"
+        verdict_text += "[bold green]No signal exceeded its threshold.[/bold green]\n"
 
-    console.print(Panel(verdict_text, title="Meta Algorithm Enforcement Assessment", border_style=risk_color))
+    console.print(Panel(verdict_text, title="Asset Similarity Assessment", border_style=risk_color))
 
 
 if __name__ == "__main__":

@@ -69,12 +69,128 @@ def run_originality_check(original_video: str, candidate_video: str) -> dict:
     # 7. Metadata, Scraper Signature & C2PA Provenance Layer
     metadata_res = inspect_metadata_and_provenance(candidate_video)
 
+    # Evidence grades, so a similarity number is never presented as a platform verdict.
+    #   match        - this layer's own threshold fired (strong evidence of reuse)
+    #   partial      - above noise, below threshold (ambiguous)
+    #   coincidence  - measurable similarity that is not evidence of reuse
+    #   penalty      - policy/format penalty (eligibility), not originality
+    #   clear        - nothing found
+    #   insufficient - input unusable for this layer (muted, no frames, too short)
+
+    def _grade(matched: bool, score: float, partial_floor: float) -> str:
+        if matched:
+            return "match"
+        if score >= partial_floor:
+            return "partial"
+        return "coincidence"
+
+    meta_level = metadata_res.get("suspicion_level", "none")
+
+    watermark_grade = "penalty" if presentation_res["has_watermark"] else "clear"
+    padding_grade = "penalty" if presentation_res["padding_info"]["has_padding"] else "clear"
+    if exact_match:
+        metadata_grade = "penalty"
+    else:
+        metadata_grade = "penalty" if meta_level == "strong" else "clear"
+    if meta_level == "weak" and not exact_match:
+        metadata_grade = "partial"
+
+    audio_status = audio_res.get("status", "")
+    asr_status = asr_res.get("status", "")
+
+    evidence = {
+        "exact_duplicate": {
+            "grade": "match" if exact_match else "clear",
+            "note": (
+                "Byte-identical file; every hash-based dedup system flags this."
+                if exact_match
+                else "Different bytes. Says nothing about perceived similarity."
+            ),
+        },
+        "tmk_pdqf_video": {
+            "grade": _grade(tmk_res["matched"], tmk_res["tmk_pdqf_similarity"], 0.45),
+            "note": (
+                "Perceptual video reuse (mirror-aware). Strongest visual originality signal."
+                if tmk_res["matched"]
+                else "Below the perceptual threshold; the frames are not the same footage."
+            ),
+        },
+        "audio_spectral_peaks": {
+            "grade": (
+                "insufficient"
+                if audio_status in ("BOTH_MUTED", "ONE_MUTED", "INSUFFICIENT_PEAKS")
+                else _grade(
+                    audio_res["matched"],
+                    audio_res["similarity"] if audio_res["similarity"] else 0.0,
+                    0.10,
+                )
+            ),
+            "note": (
+                "Same audio track. On Instagram, reusing audio is normal (licensed catalogue, "
+                "attribution) — a rights claim is required before this becomes an enforcement trigger."
+                if audio_res["matched"]
+                else "No coherent landmark overlap beyond chance alignment."
+            ),
+        },
+        "semantic_vision": {
+            "grade": _grade(semantic_res["matched"], semantic_res["semantic_similarity"], 0.55),
+            "note": (
+                "Scene/palette/edge similarity only. Two unrelated clips in the same environment "
+                "routinely land here, so treat it as supporting evidence."
+                if semantic_res["matched"]
+                else "Colour and composition diverge."
+            ),
+        },
+        "spoken_cadence_asr": {
+            "grade": (
+                "insufficient"
+                if asr_status in ("NO_AUDIO_OR_TOO_SHORT", "AUDIO_TOO_SHORT", "NON_SPEECH_AUDIO")
+                else _grade(
+                    asr_res["matched"],
+                    asr_res["transcript_cadence_similarity"],
+                    0.45,
+                )
+            ),
+            "note": (
+                "Same spoken cadence. Suggests a re-read script or a dubbed re-upload."
+                if asr_res["matched"]
+                else "Speech rhythm does not align."
+            ),
+        },
+        "visual_presentation": {
+            "grade": watermark_grade,
+            "note": (
+                "Static overlay detected. This affects recommendation eligibility at most; "
+                "it does not block, remove or demonetise the post."
+                if watermark_grade == "penalty"
+                else "Clean margins, no persistent logo."
+            ),
+        },
+        "aspect_ratio_padding": {
+            "grade": padding_grade,
+            "note": (
+                "Letterbox/pillarbox framing. Formatting downrank only — not an originality signal."
+                if padding_grade == "penalty"
+                else "Native 9:16 edge-to-edge framing."
+            ),
+        },
+        "metadata_provenance": {
+            "grade": metadata_grade,
+            "note": {
+                "strong": "Automation/scraper muxer fingerprint in the container tags.",
+                "weak": "No device headers or capture timestamp: consistent with a re-download, "
+                        "but also with a plain desktop export.",
+                "none": "No scraper fingerprint found.",
+            }[meta_level],
+        },
+    }
+
     # Policy Assessment
     has_material_audio_change = not audio_res["matched"] and not asr_res["matched"]
     has_material_visual_change = tmk_res["tmk_pdqf_similarity"] < 0.60
     is_split_screen = semantic_res.get("split_screen_detected", False)
 
-    # Calculate overall Detection Risk Score
+    # Weighted similarity index against the supplied original (0.0 - 1.0).
     weights = {
         "exact": 1.0,
         "tmk": 0.35,
@@ -88,12 +204,12 @@ def run_originality_check(original_video: str, candidate_video: str) -> dict:
 
     watermark_val = 1.0 if presentation_res["has_watermark"] else 0.0
     padding_val = 1.0 if presentation_res["padding_info"]["has_padding"] else 0.0
-    metadata_val = 1.0 if metadata_res["is_suspicious_origin"] else 0.0
+    metadata_val = {"strong": 1.0, "weak": 0.5}.get(meta_level, 0.0)
 
     if exact_match:
-        risk_score = 1.0
+        similarity_index = 1.0
     else:
-        risk_score = (
+        similarity_index = (
             weights["tmk"] * tmk_res["tmk_pdqf_similarity"] +
             weights["audio"] * audio_res["similarity"] +
             weights["semantic"] * semantic_res["semantic_similarity"] +
@@ -103,7 +219,7 @@ def run_originality_check(original_video: str, candidate_video: str) -> dict:
             weights["metadata"] * metadata_val
         )
 
-    risk_score = min(1.0, float(risk_score))
+    similarity_index = min(1.0, float(similarity_index))
 
     # Compile Trigger Flags
     flagged_reasons = []
@@ -129,27 +245,45 @@ def run_originality_check(original_video: str, candidate_video: str) -> dict:
         flagged_reasons.append(f"Third-Party Watermark / Wordmark Penalty: {presentation_res['watermark_details']} (Signal #10)")
     if presentation_res["padding_info"]["has_padding"]:
         flagged_reasons.append(f"Format Penalty: {presentation_res['padding_info']['details']} violates 9:16 Reels recommendation (Signal #9)")
-    if metadata_res["is_suspicious_origin"]:
+    if meta_level != "none":
         for f in metadata_res["flags"]:
-            flagged_reasons.append(f"Provenance / Container Flag: {f} (Signal #17)")
+            flagged_reasons.append(f"Provenance / Container Flag ({meta_level}): {f} (Signal #17)")
     if is_split_screen:
         flagged_reasons.append("Superficial Edit Flag: split-screen/reaction layout heuristic caught (Signal #9)")
 
-    # Recommendation Eligibility
-    bypassed = False
-    if not flagged_reasons and risk_score < 0.35:
-        bypassed = True
-        verdict = "BYPASSED (Eligible for Explore / Reels Recommendation)"
-    elif risk_score >= 0.65 or len(flagged_reasons) >= 2:
-        verdict = "FLAGGED AS UNORIGINAL (Stripped of Recommendations & Linked to Original Creator)"
+    # Verdict wording describes evidence overlap, not a prediction of platform action.
+    if not flagged_reasons and similarity_index < 0.35:
+        verdict_code = "low_overlap"
+        verdict = "LOW SIGNAL OVERLAP (no strong originality signal against the supplied original)"
+    elif similarity_index >= 0.65 or len(flagged_reasons) >= 2:
+        verdict_code = "strong_overlap"
+        verdict = "STRONG SIGNAL OVERLAP (multiple originality signals match the supplied original)"
     else:
-        verdict = "HIGH RISK / RESTRICTED (Distribution Likely Throttled)"
+        verdict_code = "mixed"
+        verdict = "MIXED EVIDENCE (partial overlap, not enough for a duplicate call)"
+
+    # Legacy alias kept for existing scripts: True only in the low-overlap case.
+    bypassed = verdict_code == "low_overlap"
 
     return {
         "verdict": verdict,
+        "verdict_code": verdict_code,
         "bypassed": bypassed,
-        "risk_score": risk_score,
+        "risk_score": similarity_index,
+        "similarity_index": similarity_index,
         "flagged_reasons": flagged_reasons,
+        "evidence": evidence,
+        "interpretation": {
+            "similarity_index": similarity_index,
+            "scale": "0.0-1.0 weighted similarity to the supplied original; not a probability",
+            "independent_flags": len(flagged_reasons),
+            "platform_action_predicted": False,
+            "disclaimer": (
+                "Measures asset-to-asset similarity for two local files. It does not model "
+                "Instagram's reference corpus, rights claims, or account-level enforcement, "
+                "so it cannot predict what the platform will do with an upload."
+            ),
+        },
         "layers": {
             "exact_duplicate": {
                 "matched": exact_match,

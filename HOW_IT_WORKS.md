@@ -54,9 +54,9 @@ uv run python gui.py                                        # desktop GUI (same 
 Both call `checker_engine.run_originality_check(original, candidate)` and receive the same
 dictionary. The GUI additionally renders per-row copy buttons (`⧉`) and colours each row by its
 result status (red = flagged, green = cleared, amber = format penalty). Once a check finishes,
-the **`⧉ Copy JSON`** button in the verdict card copies the complete result payload (identical in
-shape to `--json-out`) to the clipboard, so a GUI run can be pasted straight into a ticket, issue
-or script.
+the **`⧉ Copy JSON`** button in the verdict card copies the engine payload plus an extra
+`gui_report` block (what is on screen: verdict, similarity summary, matrix rows, triggers, file
+paths) to the clipboard, so a GUI run can be pasted straight into a ticket, issue or script.
 
 ---
 
@@ -83,7 +83,8 @@ or script.
 
 | File | Role |
 |---|---|
-| `checker_engine.py` | orchestrates all layers, computes weighted risk, builds verdict + trigger list |
+| `checker_engine.py` | orchestrates all layers, computes the weighted similarity index, builds verdict + signal list |
+| `calibrate.py` | scores labelled pairs and sweeps thresholds (precision/recall/F1) |
 | `tmk_pdqf.py` | frame sampling, PDQ/PDQF profiles, TMK temporal kernel, mirror check |
 | `pdq.py`, `pdqf.py` | 256-bit binary hash and 256-D continuous DCT descriptor |
 | `audio_fingerprint.py` | STFT spectral peaks, combinatorial hashing, offset-histogram matching |
@@ -111,11 +112,12 @@ read as a raw byte stream; nothing is written to disk.
 ## 4. The scoring model
 
 Each layer produces a similarity (or a binary penalty). They are combined into a single
-**Detection Risk Index** in `[0, 1]`:
+**similarity index** in `[0, 1]` — a measure of how much the candidate still overlaps the
+supplied original, *not* a probability of anything:
 
 ```
-risk = 0.35·TMK + 0.25·audio + 0.12·semantic + 0.08·ASR
-     + 0.10·watermark + 0.05·padding + 0.05·provenance
+index = 0.35·TMK + 0.25·audio + 0.12·semantic + 0.08·ASR
+      + 0.10·watermark + 0.05·padding + 0.05·provenance
 ```
 
 | Component | Weight | Value fed into the formula |
@@ -126,32 +128,58 @@ risk = 0.35·TMK + 0.25·audio + 0.12·semantic + 0.08·ASR
 | Speech cadence similarity | 0.08 | correlation `[0,1]` |
 | Third-party watermark | 0.10 | `1.0` if detected, else `0.0` |
 | Letterbox/pillarbox padding | 0.05 | `1.0` if detected, else `0.0` |
-| Suspicious provenance | 0.05 | `1.0` if detected, else `0.0` |
+| Suspicious provenance | 0.05 | `1.0` (strong) / `0.5` (weak) / `0.0` (none) |
 
-Special case: if the files are **byte-identical (MD5 match)**, `risk` is forced to `1.0`.
+Special case: if the files are **byte-identical (MD5 match)**, the index is forced to `1.0`.
 Weights sum to exactly `1.0`, so a candidate that trips every signal reaches `1.0`.
+
+The engine returns the value under both `similarity_index` and the legacy `risk_score` key; the
+CLI and GUI display it as `Similarity index: 35.6% (not a probability)`.
 
 ### Verdict bands
 
+Wording describes the *evidence overlap*; it deliberately does **not** claim a platform outcome.
+
 ```python
-bypassed = (no trigger flags) and (risk < 0.35)
-flagged  = (risk >= 0.65) or (len(flags) >= 2)
-otherwise: HIGH RISK / RESTRICTED
+low_overlap    = (no signal fired) and (index < 0.35)
+strong_overlap = (index >= 0.65) or (len(flags) >= 2)
+otherwise: mixed
 ```
 
-| Verdict | Condition |
-|---|---|
-| `BYPASSED (Eligible for Explore / Reels Recommendation)` | zero trigger flags **and** risk < 0.35 |
-| `FLAGGED AS UNORIGINAL (Stripped of Recommendations & Linked to Original Creator)` | risk ≥ 0.65 **or** ≥ 2 trigger flags |
-| `HIGH RISK / RESTRICTED (Distribution Likely Throttled)` | everything in between |
+| `verdict_code` | Verdict text | Condition |
+|---|---|---|
+| `low_overlap` | `LOW SIGNAL OVERLAP (no strong originality signal against the supplied original)` | zero signals fired **and** index < 0.35 |
+| `strong_overlap` | `STRONG SIGNAL OVERLAP (multiple originality signals match the supplied original)` | index ≥ 0.65 **or** ≥ 2 signals fired |
+| `mixed` | `MIXED EVIDENCE (partial overlap, not enough for a duplicate call)` | everything in between |
 
-Note the asymmetry: two independent flags are enough to flag a candidate even if the weighted
-risk stays low, because a single strong match (e.g. audio) plus a formatting penalty is a much
-worse sign than a mild similarity everywhere.
+`bypassed` is retained as a legacy boolean alias for `verdict_code == "low_overlap"`.
+
+Note the asymmetry: two independent signals are enough to reach `strong_overlap` even if the
+weighted index stays low, because a single strong match plus a formatting penalty is a very
+different situation from a mild similarity everywhere.
+
+### Evidence grades
+
+Every result carries an `evidence` block so a raw similarity cannot be mistaken for a verdict.
+Each layer is graded:
+
+| Grade | Meaning |
+|---|---|
+| `match` | this layer's own threshold fired — direct evidence of reuse |
+| `partial` | above noise but below threshold — ambiguous |
+| `coincidence` | measurable similarity that is **not** evidence of reuse |
+| `penalty` | policy/format penalty (eligibility), not an originality match |
+| `clear` | nothing found |
+| `insufficient` | input unusable for this layer (muted, non-speech, no frames) |
+
+Layer-specific notes are attached too — most importantly for audio: *reusing a track is normal
+and licensed on Instagram, so an audio match alone is not an originality violation*. And for
+watermarks/padding: these affect recommendation eligibility at most; they do not block or remove
+a post.
 
 ### Worked example (bundled test files)
 
-`test_orig.mp4` → `test_transformed.mp4` reports 35.6% risk. The arithmetic:
+`test_orig.mp4` → `test_transformed.mp4` reports a 35.6% similarity index. The arithmetic:
 
 | Component | Value | Weighted |
 |---|---|---|
@@ -161,10 +189,13 @@ worse sign than a mild similarity everywhere.
 | ASR | 0.00 | 0.0000 |
 | Watermark | 1.00 (logo found) | 0.1000 |
 | Padding | 0.00 | 0.0000 |
-| Provenance | 1.00 (`lavf` muxer) | 0.0500 |
+| Provenance | 1.00 (`lavf` muxer, strong) | 0.0500 |
 | **Total** | | **≈ 0.3568 → 35.6%** |
 
-Flags fired: watermark (1) + provenance (1) = 2 → verdict `FLAGGED`.
+Signals fired: watermark (1) + provenance (1) = 2 → `strong_overlap`. Note that the *visual*
+evidence is graded `coincidence` (TMK 0.33, 129.6 bit Hamming), so the report is really saying
+"same audio-ish/logo/container fingerprints, different footage" — which is not what Instagram
+acts on by itself.
 
 ---
 
@@ -409,22 +440,27 @@ artifact? It also looks for Content Credentials (C2PA).
 2. **Scraper/automation fingerprint:** if any of
    `lavf, ffmpeg, libavformat, handbrake, snaptik, tikmate, ssstik, ytdl, yt-dlp, pytube,
    streamrip, online-convert`
-   appears in the `encoder` tag or any tag value → suspicious origin.
+   appears in the `encoder` tag or any tag value → `suspicion_level = strong`.
 3. **Device provenance:** presence of any tag key containing `make, model, software, android,
-   apple, quicktime`. If neither a device tag nor a `creation_time` exists, a flag noting
-   "characteristic of web re-downloads" is recorded.
+   apple, quicktime`. If neither a device tag nor a `creation_time` exists, the layer records the
+   "characteristic of web re-downloads" flag and sets `suspicion_level = weak` (unless a scraper
+   fingerprint already made it `strong`).
 4. **Credential / AI byte scan:** the first 1 MiB and last 512 KiB of the file are searched for
    `c2pa` / `cai` (Content Credentials present) and `ai_generated` / `synthesized` (generative
    marker). Results are reported as `c2pa_detected` / `ai_generated_tag`.
-5. `matched = is_suspicious_origin` (i.e. step 2).
+5. `is_suspicious_origin = suspicion_level != "none"`, and this layer's evidence grade is
+   `penalty` for `strong`, `partial` for `weak`, `clear` for `none`.
 
-**Report:** `Scraper Tag Detected` / `Encoder: …`, threshold `Native Tags`.
+**Report:** `Scraper Tag Detected` / `No Device Provenance` / `Encoder: …`, threshold `Native Tags`.
 
-**Behaviour worth knowing:** the "missing capture timestamps" note is appended to the layer's
-`flags` list, but suspicion itself is only raised by a scraper fingerprint — so that note surfaces
-in the trigger list only when a scraper tag is *also* present. The C2PA/AI findings are reported
-in the JSON but do not currently affect the risk score. `NATIVE_CAMERA_CONTAINER_TAGS` is defined
-for future use and not yet consulted.
+**Scoring:** `strong` contributes `1.0 × 0.05` to the index, `weak` contributes `0.5 × 0.05`,
+`none` contributes nothing. The weak tier exists because a plain desktop export looks exactly like
+a re-download from a metadata standpoint — it is a hint, not proof.
+
+**Deliberate non-scoring:** C2PA presence and AI markers are reported for transparency but do not
+move the index. C2PA is a *trust* signal (signed provenance), not evidence of unoriginality, and
+an AI marker says nothing about whether the content duplicates another asset.
+`NATIVE_CAMERA_CONTAINER_TAGS` is defined for future use and not yet consulted.
 
 **Limitations:** metadata is trivially editable; a cleaned remux with no tags and no device
 headers simply looks "not suspicious" rather than "native".
@@ -438,11 +474,12 @@ headers simply looks "not suspicious" rather than "native".
 | Column | Meaning |
 |---|---|
 | Detection Signal / Layer | the 8 rows above |
-| Measured Similarity / Evidence | score, plus per-layer evidence (mirror flag, Hamming bits, peak votes, ROI, encoder) |
-| Meta Threshold | the calibrated cut-off used by that layer |
-| Result Status | `CLEARED`, `FLAGGED`, `MATCHED (Flag)`, `PENALTY` |
+| Measured Similarity / Evidence | score, plus per-layer detail (mirror flag, Hamming bits, peak votes, ROI, provenance level) |
+| Meta Threshold | the calibrated cut-off used by that layer (reference only — it does not predict platform action) |
+| Result Status | `CLEARED`, `MATCHED`, `FLAGGED`, `NOTED`, `PENALTY` |
+| Evidence | the grade from §4: `MATCH`, `PARTIAL`, `PENALTY`, `NO OVERLAP`, `CLEAR`, `N/A` |
 
-Trigger lines follow the verdict panel and list every reason that fired, e.g.:
+Signal lines follow the panel and list every threshold that fired, e.g.:
 
 ```
 • Perceptual Video Match: TMK+PDQF detected horizontally mirrored duplicate (similarity 1.00, hamming 3.7b) (Signal #2)
@@ -452,12 +489,36 @@ Trigger lines follow the verdict panel and list every reason that fired, e.g.:
 (The `Signal #N` suffixes are an internal, finer-grained checklist that the eight public layers
 map onto; they are labels, not extra scoring terms.)
 
-### JSON shape (`--json-out`)
+### JSON shape (`--json-out`, and the GUI's `⧉ Copy JSON`)
 
 ```jsonc
 {
-  "verdict": "...", "bypassed": false, "risk_score": 0.3563,
+  "verdict": "STRONG SIGNAL OVERLAP (...)",
+  "verdict_code": "strong_overlap",          // low_overlap | mixed | strong_overlap
+  "similarity_index": 0.3563,                // weighted overlap, NOT a probability
+  "risk_score": 0.3563,                      // legacy alias
+  "bypassed": false,                         // legacy alias for low_overlap
   "flagged_reasons": ["..."],
+
+  "evidence": {
+    "exact_duplicate":        { "grade": "clear",       "note": "..." },
+    "tmk_pdqf_video":         { "grade": "coincidence", "note": "..." },
+    "audio_spectral_peaks":   { "grade": "coincidence", "note": "..." },
+    "semantic_vision":        { "grade": "match",       "note": "..." },
+    "spoken_cadence_asr":     { "grade": "insufficient","note": "..." },
+    "visual_presentation":    { "grade": "penalty",     "note": "..." },
+    "aspect_ratio_padding":   { "grade": "clear",       "note": "..." },
+    "metadata_provenance":    { "grade": "penalty",     "note": "..." }
+  },
+
+  "interpretation": {
+    "similarity_index": 0.3563,
+    "scale": "0.0-1.0 weighted similarity to the supplied original; not a probability",
+    "independent_flags": 2,
+    "platform_action_predicted": false,
+    "disclaimer": "Measures asset-to-asset similarity for two local files..."
+  },
+
   "layers": {
     "exact_duplicate":      { "matched": false, "md5_original": "...", "md5_candidate": "..." },
     "tmk_pdqf_video":       { "tmk_pdqf_similarity": 0.33, "peak_frame_similarity": ...,
@@ -471,9 +532,11 @@ map onto; they are labels, not extra scoring terms.)
     "spoken_cadence_asr":   { "transcript_cadence_similarity": 0.0, "matched": false, "status": "..." },
     "visual_presentation":  { "has_watermark": true, "watermark_score": 0.136,
                               "watermark_details": "...", "padding_info": { ... }, "matched": true },
-    "metadata_provenance":  { "encoder": "Lavf...", "is_suspicious_origin": true,
-                              "c2pa_detected": false, "ai_generated_tag": false, "flags": [ ... ] }
+    "metadata_provenance":  { "encoder": "Lavf...", "suspicion_level": "strong",
+                              "is_suspicious_origin": true, "c2pa_detected": false,
+                              "ai_generated_tag": false, "flags": [ ... ] }
   },
+
   "meta_policy_analysis": {
     "has_material_audio_change": true,     // neither audio nor cadence matched
     "has_material_visual_change": true,    // TMK similarity < 0.60
@@ -481,6 +544,11 @@ map onto; they are labels, not extra scoring terms.)
   }
 }
 ```
+
+The GUI's Copy JSON adds a `gui_report` block on top of the engine payload, mirroring what is on
+screen: `verdict`, `verdict_code`, `risk_summary`, `similarity_index_percent`,
+`independent_signals`, `platform_action_predicted: false`, `active_triggers`,
+`detection_matrix` (rows including the `evidence` column) and `source_files`.
 
 `meta_policy_analysis` is descriptive only — it is printed in JSON for transparency but does not
 alter the verdict.
@@ -493,8 +561,10 @@ All knobs are module-level constants or literal thresholds in one function each:
 
 | What | Value | Where |
 |---|---|---|
-| Risk weights | 0.35 / 0.25 / 0.12 / 0.08 / 0.10 / 0.05 / 0.05 | `checker_engine.run_originality_check` |
-| Verdict bands | 0.35 bypass, 0.65 flag, ≥2 flags | same |
+| Similarity weights | 0.35 / 0.25 / 0.12 / 0.08 / 0.10 / 0.05 / 0.05 | `checker_engine.run_originality_check` |
+| Verdict bands | 0.35 low, 0.65 strong, ≥2 signals | same |
+| Evidence "partial" floors | 0.45 TMK / 0.10 audio / 0.55 semantic / 0.45 cadence | same |
+| Provenance weight | strong 1.0, weak 0.5 | same + `metadata_checker` |
 | TMK pass | 0.72 score or ≤42 bits | `tmk_pdqf.compare_tmk_pdqf` |
 | Frame sampling | 2 fps / 60 frames | `tmk_pdqf.compute_video_tmk_pdqf_profile` |
 | Audio pass | ≥15 votes or ≥0.25 similarity | `audio_fingerprint.compare_audio_fingerprints` |
@@ -506,11 +576,45 @@ All knobs are module-level constants or literal thresholds in one function each:
 | Scraper signatures | tag list | `metadata_checker.KNOWN_SCRAPER_TAGS` |
 
 Because the weights sum to 1.0, changing them is safe as long as they still sum to 1.0 —
-otherwise the risk scale stops being a percentage.
+otherwise the index stops being a 0–100 % scale.
 
 ---
 
-## 15. Known limitations (by design)
+## 15. Calibrating the thresholds against real outcomes
+
+Every threshold above is a guess until it is measured. `calibrate.py` does that:
+
+```powershell
+uv run python calibrate.py pairs.jsonl
+uv run python calibrate.py pairs.jsonl --json-out > calibration.json
+```
+
+`pairs.jsonl` is one JSON object per line with the ground truth for that pair — did the platform
+restrict/de-rank the candidate (`true`) or distribute it normally (`false`)?
+
+```jsonc
+// points at the media (needs --run, uses ffmpeg)
+{"original": "a.mp4", "candidate": "b.mp4", "platform_action": true}
+
+// or reuses a payload from `--json-out` / the GUI's Copy JSON (no media processing)
+{"platform_action": false, "result": { "similarity_index": 0.31, "layers": { ... } }}
+```
+
+Rows with `platform_action: null` are skipped, so `calibration_pairs.example.jsonl` is a template,
+not evidence. The script sweeps thresholds from 0.05 to 0.95 for each continuous signal, then
+reports TP/FP/TN/FN, precision, recall, F1 and accuracy at the built-in threshold versus the
+best-F1 cut-off on your data, plus how the current `strong_overlap` rule performs.
+
+Two honest caveats:
+
+1. **It cannot fix label quality.** A pair counts as `true` only if *that* upload was actually
+   restricted; "it got few views" is not a label.
+2. **Small samples lie.** The script warns below ~30 labelled pairs. Precision/recall on five
+   pairs is noise.
+
+---
+
+## 16. Known limitations (by design)
 
 - **Sampling caps** mean a 3-minute video is judged mostly on its first 15–30 seconds.
 - **`tmk.py` is legacy.** It offers a DTW-based comparison and a `0.78` threshold, but the engine
@@ -519,14 +623,17 @@ otherwise the risk scale stops being a percentage.
 - **No speech recognition.** The ASR layer measures cadence, not words.
 - **No OCR on watermarks.** Persistence of static high-contrast edges is the whole signal.
 - **Provenance is advisory.** Tag absence is not evidence of a native capture.
-- **Thresholds are calibrated heuristics**, tuned on the bundled 3–7 second samples, not on a
-  large labelled corpus.
+- **Thresholds are uncalibrated heuristics** until you run `calibrate.py` on labelled pairs; the
+  defaults were chosen to look plausible on the bundled 3–7 second samples.
+- **The tool has no access to Instagram's world.** It cannot see reference corpora, rights
+  claims, account history or distribution outcomes, so the verdict intentionally stops at
+  "how much evidence of reuse exists" and never claims a platform action.
 - **Windows clipboard nuance:** the GUI's `⧉` copy uses the Tk clipboard, which is owned by the
   app while it runs.
 
 ---
 
-## 16. Typical workflows
+## 17. Typical workflows
 
 ```powershell
 # Quick sanity check while editing
@@ -535,10 +642,13 @@ uv run python main.py original.mp4 candidate.mp4
 # Batch/CI: one JSON per candidate pair
 uv run python main.py original.mp4 candidate.mp4 --json-out > report.json
 
-# Interactive desktop use, per-row copy of any result line
+# Interactive desktop use, per-row copy or full JSON copy from the verdict card
 uv run python gui.py
+
+# Once you have a few labelled pairs, check whether the thresholds hold up
+uv run python calibrate.py pairs.jsonl
 ```
 
 The author's intended use is answering one question: *"after my edit, which detection layer can
-still link this upload back to the original?"* — the trigger list is the actionable part of the
-report; the risk percentage is a summary of it.
+still link this upload back to the original?"* — the evidence grades and the signal list are the
+actionable part of the report; the similarity percentage is a summary of them.

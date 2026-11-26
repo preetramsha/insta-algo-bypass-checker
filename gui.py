@@ -19,6 +19,20 @@ def json_default(value):
     return str(value)
 
 
+EVIDENCE_LABELS = {
+    "match": "MATCH",
+    "partial": "PARTIAL",
+    "penalty": "PENALTY",
+    "coincidence": "NO OVERLAP",
+    "clear": "CLEAR",
+    "insufficient": "N/A",
+}
+
+
+def evidence_label(grade: str) -> str:
+    return EVIDENCE_LABELS.get(grade, grade.upper())
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -181,8 +195,11 @@ class App(tk.Tk):
         )
         self.lbl_risk.pack(anchor="w", pady=(2, 0))
 
-        # Copies the full JSON payload of the most recent check (same shape as `--json-out`).
+        # Copies the full JSON payload of the most recent check (same shape as `--json-out`),
+        # plus the on-screen report (verdict, risk summary, table rows, triggers, files).
         self.last_result = None
+        self.last_files = None
+        self.last_verdict_title = ""
         self.btn_copy_json = ttk.Button(
             summary_row,
             text="⧉ Copy JSON",
@@ -196,19 +213,21 @@ class App(tk.Tk):
         table_frame = tk.Frame(container, bg=self.bg_color)
         table_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
 
-        columns = ("layer", "metric", "threshold", "status", "copy")
+        columns = ("layer", "metric", "threshold", "status", "evidence", "copy")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="none")
         self.tree.heading("layer", text="Detection Signal / Layer")
         self.tree.heading("metric", text="Measured Similarity / Evidence")
         self.tree.heading("threshold", text="Meta Threshold")
         self.tree.heading("status", text="Result Status")
+        self.tree.heading("evidence", text="Evidence")
         self.tree.heading("copy", text="Copy")
 
-        self.tree.column("layer", width=250, anchor="w")
-        self.tree.column("metric", width=290, anchor="w")
-        self.tree.column("threshold", width=120, anchor="center")
-        self.tree.column("status", width=120, anchor="center")
-        self.tree.column("copy", width=54, anchor="center")
+        self.tree.column("layer", width=235, minwidth=180, anchor="w", stretch=False)
+        self.tree.column("metric", width=280, minwidth=160, anchor="w", stretch=True)
+        self.tree.column("threshold", width=108, minwidth=90, anchor="center", stretch=False)
+        self.tree.column("status", width=112, minwidth=96, anchor="center", stretch=False)
+        self.tree.column("evidence", width=94, minwidth=80, anchor="center", stretch=False)
+        self.tree.column("copy", width=46, minwidth=40, anchor="center", stretch=False)
 
         # Row text colour follows the result status: flagged = red, cleared = green.
         self.tree.tag_configure("flag", foreground=self.danger_color)
@@ -237,11 +256,11 @@ class App(tk.Tk):
         self.log_box.configure(state=tk.DISABLED)
 
     def on_tree_motion(self, event):
-        over_copy = self.tree.identify_column(event.x) == "#5" and self.tree.identify_row(event.y)
+        over_copy = self.tree.identify_column(event.x) == "#6" and self.tree.identify_row(event.y)
         self.tree.configure(cursor="hand2" if over_copy else "")
 
     def on_tree_click(self, event):
-        if self.tree.identify_column(event.x) != "#5":
+        if self.tree.identify_column(event.x) != "#6":
             return
         item = self.tree.identify_row(event.y)
         if item:
@@ -249,23 +268,59 @@ class App(tk.Tk):
 
     def copy_tree_row(self, item):
         values = list(self.tree.item(item, "values"))
-        if len(values) < 4:
+        if len(values) < 5:
             return
-        layer, metric, threshold, status = values[:4]
+        layer, metric, threshold, status, evidence = values[:5]
         self.clipboard_clear()
-        self.clipboard_append(f"{layer} | {metric} | Threshold: {threshold} | {status}")
+        self.clipboard_append(
+            f"{layer} | {metric} | Threshold: {threshold} | {status} | Evidence: {evidence}"
+        )
         self.update_idletasks()
-        self.tree.item(item, values=values[:4] + ["✓"])
+        self.tree.item(item, values=values[:5] + ["✓"])
         self.after(1100, lambda: self.tree.exists(item) and self.tree.item(item, values=values))
+
+    def get_table_rows(self):
+        """Return the visible detection matrix as plain records (copy-marker column excluded)."""
+        rows = []
+        for item in self.tree.get_children():
+            values = list(self.tree.item(item, "values"))
+            if len(values) < 5:
+                continue
+            rows.append({
+                "layer": values[0],
+                "metric": values[1],
+                "threshold": values[2],
+                "status": values[3],
+                "evidence": values[4],
+            })
+        return rows
 
     def copy_json_result(self):
         if self.last_result is None:
             return
-        payload = json.dumps(self.last_result, indent=2, default=json_default)
+        # Ship the raw engine payload plus everything shown on screen: verdict, similarity
+        # summary, detection matrix rows, triggers, and the compared file paths.
+        payload = dict(self.last_result)
+        payload["gui_report"] = {
+            "verdict": self.last_verdict_title or self.last_result.get("verdict", ""),
+            "verdict_code": self.last_result.get("verdict_code", ""),
+            "risk_summary": self.lbl_risk.cget("text"),
+            "similarity_index_percent": round(self.last_result.get("similarity_index", 0.0) * 100, 1),
+            "overall_detection_risk_percent": round(self.last_result.get("similarity_index", 0.0) * 100, 1),
+            "independent_signals": len(self.last_result.get("flagged_reasons", [])),
+            "platform_action_predicted": False,
+            "active_triggers": list(self.last_result.get("flagged_reasons", [])),
+            "detection_matrix": self.get_table_rows(),
+            "source_files": {
+                "original": self.last_files[0] if self.last_files else "",
+                "candidate": self.last_files[1] if self.last_files else "",
+            },
+        }
+        text = json.dumps(payload, indent=2, default=json_default)
         self.clipboard_clear()
-        self.clipboard_append(payload)
+        self.clipboard_append(text)
         self.update_idletasks()
-        self.btn_copy_json.configure(text="✓ Copied JSON")
+        self.btn_copy_json.configure(text="✓ Copied Report")
         self.after(1500, lambda: self.btn_copy_json.winfo_exists() and self.btn_copy_json.configure(text="⧉ Copy JSON"))
 
     def browse_original(self):
@@ -307,6 +362,7 @@ class App(tk.Tk):
         self.prog_bar.pack(side=tk.RIGHT, padx=(4, 0))
         self.prog_bar.start(10)
         self.last_result = None
+        self.last_files = (v1, v2)
         self.btn_copy_json.configure(state=tk.DISABLED)
         self.lbl_verdict.configure(text="ANALYZING VIDEOS ACROSS ALL DETECTION LAYERS...", fg="#60A5FA")
         self.lbl_risk.configure(text="Evaluating TMK+PDQF, audio spectral peaks, watermark invariance, and ASR cadence...")
@@ -348,6 +404,7 @@ class App(tk.Tk):
             "Identical" if m_exact else "Different",
             "N/A",
             "MATCHED (Flag)" if m_exact else "CLEARED",
+            evidence_label(res["evidence"]["exact_duplicate"]["grade"]),
             "⧉"
         ), tags=("flag" if m_exact else "clear",))
 
@@ -358,7 +415,8 @@ class App(tk.Tk):
             "2. TMK + PDQF Video Kernel",
             tmk_val,
             ">= 0.72",
-            "FLAGGED" if tmk["matched"] else "CLEARED",
+            "MATCHED" if tmk["matched"] else "CLEARED",
+            evidence_label(res["evidence"]["tmk_pdqf_video"]["grade"]),
             "⧉"
         ), tags=("flag" if tmk["matched"] else "clear",))
 
@@ -369,7 +427,8 @@ class App(tk.Tk):
             "3. Audio Fingerprint (Peaks)",
             aud_val,
             ">= 0.25 (15)",
-            "FLAGGED" if aud["matched"] else "CLEARED",
+            "MATCHED" if aud["matched"] else "CLEARED",
+            evidence_label(res["evidence"]["audio_spectral_peaks"]["grade"]),
             "⧉"
         ), tags=("flag" if aud["matched"] else "clear",))
 
@@ -380,7 +439,8 @@ class App(tk.Tk):
             "4. Visual Semantic Embeddings",
             sem_val,
             ">= 0.72",
-            "FLAGGED" if sem["matched"] else "CLEARED",
+            "MATCHED" if sem["matched"] else "CLEARED",
+            evidence_label(res["evidence"]["semantic_vision"]["grade"]),
             "⧉"
         ), tags=("flag" if sem["matched"] else "clear",))
 
@@ -391,7 +451,8 @@ class App(tk.Tk):
             "5. Spoken-Word / ASR Cadence",
             asr_val,
             ">= 0.70",
-            "FLAGGED" if asr["matched"] else "CLEARED",
+            "MATCHED" if asr["matched"] else "CLEARED",
+            evidence_label(res["evidence"]["spoken_cadence_asr"]["grade"]),
             "⧉"
         ), tags=("flag" if asr["matched"] else "clear",))
 
@@ -402,6 +463,7 @@ class App(tk.Tk):
             wm["watermark_details"],
             "Corner ROI",
             "FLAGGED" if wm["has_watermark"] else "CLEARED",
+            evidence_label(res["evidence"]["visual_presentation"]["grade"]),
             "⧉"
         ), tags=("flag" if wm["has_watermark"] else "clear",))
 
@@ -412,42 +474,49 @@ class App(tk.Tk):
             pad["details"],
             "9:16 Full",
             "PENALTY" if pad["has_padding"] else "CLEARED",
+            evidence_label(res["evidence"]["aspect_ratio_padding"]["grade"]),
             "⧉"
         ), tags=("warn" if pad["has_padding"] else "clear",))
 
         # 8. Provenance / Container
         meta = res["layers"]["metadata_provenance"]
-        meta_status = "Scraper Tag Detected" if meta["is_suspicious_origin"] else f"Encoder: {meta['encoder'][:20]}"
+        meta_level = meta.get("suspicion_level", "none")
+        if meta_level == "strong":
+            meta_status, meta_tag = "Scraper Tag Detected", "flag"
+        elif meta_level == "weak":
+            meta_status, meta_tag = "No Device Provenance", "warn"
+        else:
+            meta_status, meta_tag = f"Encoder: {meta['encoder'][:20]}", "clear"
         self.tree.insert("", tk.END, values=(
             "8. Provenance & Container",
             meta_status,
             "Native Tags",
-            "FLAGGED" if meta["is_suspicious_origin"] else "CLEARED",
+            {"strong": "FLAGGED", "weak": "NOTED", "none": "CLEARED"}[meta_level],
+            evidence_label(res["evidence"]["metadata_provenance"]["grade"]),
             "⧉"
-        ), tags=("flag" if meta["is_suspicious_origin"] else "clear",))
+        ), tags=(meta_tag,))
 
-        # Header summary
-        risk_score = res["risk_score"]
-        if res["bypassed"]:
-            v_color = self.success_color
-            v_title = "BYPASSED (Recommendation Eligible)"
-        elif risk_score >= 0.65 or len(res["flagged_reasons"]) >= 2:
-            v_color = self.danger_color
-            v_title = "FLAGGED AS UNORIGINAL (Distribution Blocked)"
-        else:
-            v_color = self.warning_color
-            v_title = "HIGH RISK / RESTRICTED (Distribution Likely Throttled)"
+        # Header summary: evidence overlap, not a platform prediction
+        similarity = res["similarity_index"]
+        verdict_code = res["verdict_code"]
+        v_color = {
+            "strong_overlap": self.danger_color,
+            "mixed": self.warning_color,
+        }.get(verdict_code, self.success_color)
+        v_title = res["verdict"]
+        self.last_verdict_title = v_title
 
-        self.lbl_verdict.configure(text=f"VERDICT: {v_title}", fg=v_color)
+        self.lbl_verdict.configure(text=v_title, fg=v_color)
         self.lbl_risk.configure(
-            text=f"Overall Detection Risk Index: {risk_score * 100:.1f}%  |  Trigger Flags: {len(res['flagged_reasons'])}"
+            text=f"Similarity index: {similarity * 100:.1f}% (not a probability)  |  "
+                 f"Independent signals: {len(res['flagged_reasons'])}"
         )
 
         # Triggers text
         if res["flagged_reasons"]:
-            log_text = "Active Meta Enforcement Triggers:\n" + "\n".join([f"  • {r}" for r in res["flagged_reasons"]])
+            log_text = "Signals that fired:\n" + "\n".join([f"  • {r}" for r in res["flagged_reasons"]])
         else:
-            log_text = "PASSED: No algorithmic originality triggers fired. Video qualifies as a material transformative edit."
+            log_text = "No signal exceeded its threshold against the supplied original."
         self.log(log_text)
 
 

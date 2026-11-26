@@ -44,6 +44,7 @@ def inspect_metadata_and_provenance(video_path: str) -> dict:
             "status": "ERROR",
             "flags": [f"Could not read metadata: {e}"],
             "is_suspicious_origin": True,
+            "suspicion_level": "strong",
             "c2pa_detected": False,
             "encoder": "Unknown"
         }
@@ -59,13 +60,13 @@ def inspect_metadata_and_provenance(video_path: str) -> dict:
     creation_time = tags_lower.get("creation_time", "")
 
     flags = []
-    is_suspicious_origin = False
+    scraper_fingerprint = False
 
     # 1. Scraper / Automation muxer signature
     for scraper_sig in KNOWN_SCRAPER_TAGS:
         if scraper_sig in encoder or any(scraper_sig in v for v in tags_lower.values()):
             flags.append(f"Automation/Scraper muxer footprint detected: '{scraper_sig}' in container tags")
-            is_suspicious_origin = True
+            scraper_fingerprint = True
             break
 
     # 2. Check for missing device capture metadata
@@ -76,7 +77,8 @@ def inspect_metadata_and_provenance(video_path: str) -> dict:
             has_device_metadata = True
             break
 
-    if not has_device_metadata and not creation_time:
+    missing_device_provenance = not has_device_metadata and not creation_time
+    if missing_device_provenance:
         flags.append("Missing camera capture timestamps / device provenance headers (characteristic of web re-downloads)")
 
     # 3. Check for C2PA / Content Credentials in raw bytes
@@ -100,14 +102,31 @@ def inspect_metadata_and_provenance(video_path: str) -> dict:
     except Exception:
         pass
 
+    # "strong" = automation fingerprint, "weak" = only the absence of device provenance,
+    # "none" = nothing suspicious. Only these two levels affect the similarity index.
+    if scraper_fingerprint:
+        suspicion_level = "strong"
+    elif missing_device_provenance:
+        suspicion_level = "weak"
+    else:
+        suspicion_level = "none"
+
+    is_suspicious_origin = suspicion_level != "none"
+
     return {
         "encoder": encoder or "Not specified",
         "major_brand": major_brand,
         "creation_time": creation_time or "Missing",
         "has_device_metadata": has_device_metadata,
         "is_suspicious_origin": is_suspicious_origin,
+        "suspicion_level": suspicion_level,
         "c2pa_detected": c2pa_detected,
         "ai_generated_tag": ai_generated_tag,
         "flags": flags,
-        "matched": is_suspicious_origin
+        "matched": is_suspicious_origin,
+        "scoring_note": (
+            "C2PA presence and AI markers are reported for transparency but do not affect the "
+            "similarity index; only a scraper fingerprint (strong) or missing device provenance "
+            "(weak) does."
+        )
     }

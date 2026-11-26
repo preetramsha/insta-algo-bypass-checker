@@ -1,0 +1,2 @@
+{"original": "test_orig.mp4", "candidate": "test_transformed.mp4", "platform_action": null, "_note": "Replace null with true/false: did Instagram restrict/de-rank this candidate pair?"}
+{"original": "test_orig.mp4", "candidate": "test_flipped.mp4", "platform_action": null, "_note": "Add one line per real pair you have an outcome for; null rows are skipped."}
