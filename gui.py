@@ -1,0 +1,418 @@
+"""
+Tkinter GUI for Instagram Originality & Enforcement Algorithm Checker.
+Dedicated Video-to-Video Multi-Layer Inspection Tool.
+"""
+
+import sys
+import os
+import json
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from checker_engine import run_originality_check
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Instagram Algorithm Bypass Checker (Video Inspector)")
+        self.geometry("960x760")
+        self.minsize(880, 680)
+
+        # Dark theme palette
+        self.bg_color = "#121418"
+        self.card_bg = "#1B1F27"
+        self.card_border = "#2A313D"
+        self.accent_blue = "#2563EB"
+        self.accent_hover = "#1D4ED8"
+        self.text_main = "#F3F4F6"
+        self.text_dim = "#9CA3AF"
+        self.danger_color = "#EF4444"
+        self.warning_color = "#F59E0B"
+        self.success_color = "#10B981"
+
+        self.configure(bg=self.bg_color)
+        self.setup_styles()
+        self.build_ui()
+
+    def setup_styles(self):
+        style = ttk.Style(self)
+        style.theme_use("clam")
+
+        style.configure(".", background=self.bg_color, foreground=self.text_main)
+        style.configure("TLabel", background=self.bg_color, foreground=self.text_main, font=("Segoe UI", 10))
+        style.configure("Sub.TLabel", foreground=self.text_dim, font=("Segoe UI", 9))
+        style.configure("Header.TLabel", font=("Segoe UI", 16, "bold"), foreground=self.text_main)
+
+        style.configure(
+            "Primary.TButton",
+            font=("Segoe UI", 11, "bold"),
+            background=self.accent_blue,
+            foreground="#FFFFFF",
+            padding=8,
+            borderwidth=0
+        )
+        style.map("Primary.TButton", background=[("active", self.accent_hover)])
+
+        style.configure(
+            "Secondary.TButton",
+            font=("Segoe UI", 9),
+            background=self.card_border,
+            foreground=self.text_main,
+            padding=5,
+            borderwidth=0
+        )
+        style.map("Secondary.TButton", background=[("active", "#3B4554")])
+
+        style.configure(
+            "Treeview",
+            background=self.card_bg,
+            foreground=self.text_main,
+            fieldbackground=self.card_bg,
+            rowheight=30,
+            font=("Segoe UI", 9),
+            borderwidth=0
+        )
+        style.configure(
+            "Treeview.Heading",
+            background="#252B37",
+            foreground="#FFFFFF",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padding=6
+        )
+        style.map("Treeview.Heading", background=[("active", "#2D3442")])
+
+    def build_ui(self):
+        container = tk.Frame(self, bg=self.bg_color, padx=22, pady=18)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        # Header
+        header_frame = tk.Frame(container, bg=self.bg_color)
+        header_frame.pack(fill=tk.X, pady=(0, 14))
+        
+        lbl_title = ttk.Label(header_frame, text="Instagram Originality & Enforcement Video Checker", style="Header.TLabel")
+        lbl_title.pack(anchor="w")
+
+        lbl_subtitle = ttk.Label(
+            header_frame,
+            text="Simulating Meta's Full Detection Stack: TMK+PDQF, Rights Manager Audio, Watermarks, C2PA, ASR Cadence, Aspect Ratio",
+            style="Sub.TLabel"
+        )
+        lbl_subtitle.pack(anchor="w", pady=(2, 0))
+
+        # Input Card
+        input_card = tk.LabelFrame(
+            container,
+            text=" Video Selection ",
+            bg=self.card_bg,
+            fg="#60A5FA",
+            font=("Segoe UI", 10, "bold"),
+            relief="groove",
+            bd=1,
+            padx=16,
+            pady=12
+        )
+        input_card.pack(fill=tk.X, pady=(0, 12))
+
+        # Row 1: Original Video
+        row1 = tk.Frame(input_card, bg=self.card_bg)
+        row1.pack(fill=tk.X, pady=4)
+        tk.Label(row1, text="Original Video:", font=("Segoe UI", 9, "bold"), bg=self.card_bg, fg=self.text_main, width=15, anchor="w").pack(side=tk.LEFT)
+        self.entry_orig = tk.Entry(row1, font=("Segoe UI", 9), bg="#0F1115", fg=self.text_main, insertbackground="#FFF", relief="flat", bd=4)
+        self.entry_orig.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 8))
+        btn_browse_orig = ttk.Button(row1, text="Browse...", style="Secondary.TButton", command=self.browse_original)
+        btn_browse_orig.pack(side=tk.RIGHT)
+
+        # Row 2: Candidate Video
+        row2 = tk.Frame(input_card, bg=self.card_bg)
+        row2.pack(fill=tk.X, pady=(6, 4))
+        tk.Label(row2, text="Candidate / Edit:", font=("Segoe UI", 9, "bold"), bg=self.card_bg, fg=self.text_main, width=15, anchor="w").pack(side=tk.LEFT)
+        self.entry_cand = tk.Entry(row2, font=("Segoe UI", 9), bg="#0F1115", fg=self.text_main, insertbackground="#FFF", relief="flat", bd=4)
+        self.entry_cand.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 8))
+        btn_browse_cand = ttk.Button(row2, text="Browse...", style="Secondary.TButton", command=self.browse_candidate)
+        btn_browse_cand.pack(side=tk.RIGHT)
+
+        # Action Button & Progress
+        action_frame = tk.Frame(container, bg=self.bg_color)
+        action_frame.pack(fill=tk.X, pady=(0, 12))
+
+        self.btn_run = ttk.Button(
+            action_frame,
+            text="▶ Run Multi-Layer Video Bypass Check",
+            style="Primary.TButton",
+            command=self.start_analysis_thread
+        )
+        self.btn_run.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
+        self.prog_bar = ttk.Progressbar(action_frame, mode="indeterminate", length=160)
+
+        # Result Summary Card
+        self.summary_card = tk.Frame(container, bg=self.card_bg, relief="groove", bd=1, padx=16, pady=12)
+        self.summary_card.pack(fill=tk.X, pady=(0, 12))
+
+        self.lbl_verdict = tk.Label(
+            self.summary_card,
+            text="READY FOR ANALYSIS",
+            font=("Segoe UI", 12, "bold"),
+            bg=self.card_bg,
+            fg=self.text_dim
+        )
+        self.lbl_verdict.pack(anchor="w")
+
+        self.lbl_risk = tk.Label(
+            self.summary_card,
+            text="Select the original video and your candidate video to test if it bypasses Meta's detection filters.",
+            font=("Segoe UI", 9),
+            bg=self.card_bg,
+            fg=self.text_dim
+        )
+        self.lbl_risk.pack(anchor="w", pady=(2, 0))
+
+        # Layers Table
+        table_frame = tk.Frame(container, bg=self.bg_color)
+        table_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        columns = ("layer", "metric", "threshold", "status", "copy")
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="none")
+        self.tree.heading("layer", text="Detection Signal / Layer")
+        self.tree.heading("metric", text="Measured Similarity / Evidence")
+        self.tree.heading("threshold", text="Meta Threshold")
+        self.tree.heading("status", text="Result Status")
+        self.tree.heading("copy", text="Copy")
+
+        self.tree.column("layer", width=250, anchor="w")
+        self.tree.column("metric", width=290, anchor="w")
+        self.tree.column("threshold", width=120, anchor="center")
+        self.tree.column("status", width=120, anchor="center")
+        self.tree.column("copy", width=54, anchor="center")
+
+        # Row text colour follows the result status: flagged = red, cleared = green.
+        self.tree.tag_configure("flag", foreground=self.danger_color)
+        self.tree.tag_configure("clear", foreground=self.success_color)
+        self.tree.tag_configure("warn", foreground=self.warning_color)
+
+        self.tree.bind("<Button-1>", self.on_tree_click)
+        self.tree.bind("<Motion>", self.on_tree_motion)
+        self.tree.bind("<Leave>", lambda _e: self.tree.configure(cursor=""))
+
+        self.tree.pack(fill=tk.BOTH, expand=True)
+
+        # Triggers / Policy Log Box
+        self.log_box = tk.Text(
+            container,
+            height=4,
+            bg="#0F1115",
+            fg=self.text_main,
+            font=("Consolas", 9),
+            relief="flat",
+            padx=10,
+            pady=8
+        )
+        self.log_box.pack(fill=tk.X)
+        self.log_box.insert(tk.END, "Engine ready. Choose two videos to compare.")
+        self.log_box.configure(state=tk.DISABLED)
+
+    def on_tree_motion(self, event):
+        over_copy = self.tree.identify_column(event.x) == "#5" and self.tree.identify_row(event.y)
+        self.tree.configure(cursor="hand2" if over_copy else "")
+
+    def on_tree_click(self, event):
+        if self.tree.identify_column(event.x) != "#5":
+            return
+        item = self.tree.identify_row(event.y)
+        if item:
+            self.copy_tree_row(item)
+
+    def copy_tree_row(self, item):
+        values = list(self.tree.item(item, "values"))
+        if len(values) < 4:
+            return
+        layer, metric, threshold, status = values[:4]
+        self.clipboard_clear()
+        self.clipboard_append(f"{layer} | {metric} | Threshold: {threshold} | {status}")
+        self.update_idletasks()
+        self.tree.item(item, values=values[:4] + ["✓"])
+        self.after(1100, lambda: self.tree.exists(item) and self.tree.item(item, values=values))
+
+    def browse_original(self):
+        f = filedialog.askopenfilename(
+            title="Select Original Video",
+            filetypes=[("Video files", "*.mp4 *.mov *.avi *.mkv *.webm"), ("All files", "*.*")]
+        )
+        if f:
+            self.entry_orig.delete(0, tk.END)
+            self.entry_orig.insert(0, f)
+
+    def browse_candidate(self):
+        f = filedialog.askopenfilename(
+            title="Select Candidate / Edited Video",
+            filetypes=[("Video files", "*.mp4 *.mov *.avi *.mkv *.webm"), ("All files", "*.*")]
+        )
+        if f:
+            self.entry_cand.delete(0, tk.END)
+            self.entry_cand.insert(0, f)
+
+    def log(self, text: str):
+        self.log_box.configure(state=tk.NORMAL)
+        self.log_box.delete("1.0", tk.END)
+        self.log_box.insert(tk.END, text)
+        self.log_box.configure(state=tk.DISABLED)
+
+    def start_analysis_thread(self):
+        v1 = self.entry_orig.get().strip()
+        v2 = self.entry_cand.get().strip()
+
+        if not v1 or not os.path.exists(v1):
+            messagebox.showerror("Error", "Please select a valid Original Video file.")
+            return
+        if not v2 or not os.path.exists(v2):
+            messagebox.showerror("Error", "Please select a valid Candidate Video file.")
+            return
+
+        self.btn_run.configure(state=tk.DISABLED)
+        self.prog_bar.pack(side=tk.RIGHT, padx=(4, 0))
+        self.prog_bar.start(10)
+        self.lbl_verdict.configure(text="ANALYZING VIDEOS ACROSS ALL DETECTION LAYERS...", fg="#60A5FA")
+        self.lbl_risk.configure(text="Evaluating TMK+PDQF, audio spectral peaks, watermark invariance, and ASR cadence...")
+        self.log("Running video probes and perceptual matching pipelines...")
+
+        thread = threading.Thread(target=self._run_worker, args=(v1, v2), daemon=True)
+        thread.start()
+
+    def _run_worker(self, v1: str, v2: str):
+        try:
+            res = run_originality_check(v1, v2)
+            self.after(0, self._render_results, res)
+        except Exception as e:
+            self.after(0, self._handle_error, str(e))
+
+    def _handle_error(self, err_msg: str):
+        self.prog_bar.stop()
+        self.prog_bar.pack_forget()
+        self.btn_run.configure(state=tk.NORMAL)
+        self.lbl_verdict.configure(text="ANALYSIS FAILED", fg=self.danger_color)
+        self.lbl_risk.configure(text=f"Error: {err_msg}")
+        self.log(f"Error: {err_msg}")
+
+    def _render_results(self, res: dict):
+        self.prog_bar.stop()
+        self.prog_bar.pack_forget()
+        self.btn_run.configure(state=tk.NORMAL)
+
+        # Clear table
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        # 1. Exact MD5
+        m_exact = res["layers"]["exact_duplicate"]["matched"]
+        self.tree.insert("", tk.END, values=(
+            "1. Exact Duplicate (MD5)",
+            "Identical" if m_exact else "Different",
+            "N/A",
+            "MATCHED (Flag)" if m_exact else "CLEARED",
+            "⧉"
+        ), tags=("flag" if m_exact else "clear",))
+
+        # 2. TMK + PDQF
+        tmk = res["layers"]["tmk_pdqf_video"]
+        tmk_val = f"{tmk['tmk_pdqf_similarity']:.2f} (Flip: {tmk['is_mirrored']}, {tmk['avg_hamming_distance']:.1f}b)"
+        self.tree.insert("", tk.END, values=(
+            "2. TMK + PDQF Video Kernel",
+            tmk_val,
+            ">= 0.72",
+            "FLAGGED" if tmk["matched"] else "CLEARED",
+            "⧉"
+        ), tags=("flag" if tmk["matched"] else "clear",))
+
+        # 3. Audio Spectral Peaks
+        aud = res["layers"]["audio_spectral_peaks"]
+        aud_val = f"{aud['similarity']:.2f} ({aud['details']})"
+        self.tree.insert("", tk.END, values=(
+            "3. Audio Fingerprint (Peaks)",
+            aud_val,
+            ">= 0.25 (15)",
+            "FLAGGED" if aud["matched"] else "CLEARED",
+            "⧉"
+        ), tags=("flag" if aud["matched"] else "clear",))
+
+        # 4. Visual Semantics
+        sem = res["layers"]["semantic_vision"]
+        sem_val = f"{sem['semantic_similarity']:.2f}"
+        self.tree.insert("", tk.END, values=(
+            "4. Visual Semantic Embeddings",
+            sem_val,
+            ">= 0.72",
+            "FLAGGED" if sem["matched"] else "CLEARED",
+            "⧉"
+        ), tags=("flag" if sem["matched"] else "clear",))
+
+        # 5. ASR Narration Cadence
+        asr = res["layers"]["spoken_cadence_asr"]
+        asr_val = f"{asr['transcript_cadence_similarity']:.2f}"
+        self.tree.insert("", tk.END, values=(
+            "5. Spoken-Word / ASR Cadence",
+            asr_val,
+            ">= 0.70",
+            "FLAGGED" if asr["matched"] else "CLEARED",
+            "⧉"
+        ), tags=("flag" if asr["matched"] else "clear",))
+
+        # 6. Watermarks
+        wm = res["layers"]["visual_presentation"]
+        self.tree.insert("", tk.END, values=(
+            "6. Third-Party Watermarks",
+            wm["watermark_details"],
+            "Corner ROI",
+            "FLAGGED" if wm["has_watermark"] else "CLEARED",
+            "⧉"
+        ), tags=("flag" if wm["has_watermark"] else "clear",))
+
+        # 7. Aspect Ratio & Padding
+        pad = wm["padding_info"]
+        self.tree.insert("", tk.END, values=(
+            "7. Aspect Ratio & Padding",
+            pad["details"],
+            "9:16 Full",
+            "PENALTY" if pad["has_padding"] else "CLEARED",
+            "⧉"
+        ), tags=("warn" if pad["has_padding"] else "clear",))
+
+        # 8. Provenance / Container
+        meta = res["layers"]["metadata_provenance"]
+        meta_status = "Scraper Tag Detected" if meta["is_suspicious_origin"] else f"Encoder: {meta['encoder'][:20]}"
+        self.tree.insert("", tk.END, values=(
+            "8. Provenance & Container",
+            meta_status,
+            "Native Tags",
+            "FLAGGED" if meta["is_suspicious_origin"] else "CLEARED",
+            "⧉"
+        ), tags=("flag" if meta["is_suspicious_origin"] else "clear",))
+
+        # Header summary
+        risk_score = res["risk_score"]
+        if res["bypassed"]:
+            v_color = self.success_color
+            v_title = "BYPASSED (Recommendation Eligible)"
+        elif risk_score >= 0.65 or len(res["flagged_reasons"]) >= 2:
+            v_color = self.danger_color
+            v_title = "FLAGGED AS UNORIGINAL (Distribution Blocked)"
+        else:
+            v_color = self.warning_color
+            v_title = "HIGH RISK / RESTRICTED (Distribution Likely Throttled)"
+
+        self.lbl_verdict.configure(text=f"VERDICT: {v_title}", fg=v_color)
+        self.lbl_risk.configure(
+            text=f"Overall Detection Risk Index: {risk_score * 100:.1f}%  |  Trigger Flags: {len(res['flagged_reasons'])}"
+        )
+
+        # Triggers text
+        if res["flagged_reasons"]:
+            log_text = "Active Meta Enforcement Triggers:\n" + "\n".join([f"  • {r}" for r in res["flagged_reasons"]])
+        else:
+            log_text = "PASSED: No algorithmic originality triggers fired. Video qualifies as a material transformative edit."
+        self.log(log_text)
+
+
+if __name__ == "__main__":
+    app = App()
+    app.mainloop()

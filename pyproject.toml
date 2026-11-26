@@ -1,0 +1,20 @@
+[project]
+name = "insta-algo-bypass-checker"
+version = "0.1.0"
+description = "Diagnostic checker comparing two videos across Instagram's 8 originality/enforcement signal layers."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "click>=8.5.1",
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+    "rich>=15.0.0",
+    "scipy>=1.18.1",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
