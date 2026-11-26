@@ -53,7 +53,10 @@ uv run python gui.py                                        # desktop GUI (same 
 
 Both call `checker_engine.run_originality_check(original, candidate)` and receive the same
 dictionary. The GUI additionally renders per-row copy buttons (`⧉`) and colours each row by its
-result status (red = flagged, green = cleared, amber = format penalty).
+result status (red = flagged, green = cleared, amber = format penalty). Once a check finishes,
+the **`⧉ Copy JSON`** button in the verdict card copies the complete result payload (identical in
+shape to `--json-out`) to the clipboard, so a GUI run can be pasted straight into a ticket, issue
+or script.
 
 ---
 

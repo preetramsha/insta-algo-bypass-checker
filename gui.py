@@ -12,6 +12,13 @@ from tkinter import ttk, filedialog, messagebox
 from checker_engine import run_originality_check
 
 
+def json_default(value):
+    """Serialise numpy scalars (bool_/float32/…) and anything exotic for JSON export."""
+    if hasattr(value, "item"):
+        return value.item()
+    return str(value)
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -150,8 +157,14 @@ class App(tk.Tk):
         self.summary_card = tk.Frame(container, bg=self.card_bg, relief="groove", bd=1, padx=16, pady=12)
         self.summary_card.pack(fill=tk.X, pady=(0, 12))
 
+        summary_row = tk.Frame(self.summary_card, bg=self.card_bg)
+        summary_row.pack(fill=tk.X)
+
+        summary_text = tk.Frame(summary_row, bg=self.card_bg)
+        summary_text.pack(side=tk.LEFT, anchor="w", fill=tk.X, expand=True)
+
         self.lbl_verdict = tk.Label(
-            self.summary_card,
+            summary_text,
             text="READY FOR ANALYSIS",
             font=("Segoe UI", 12, "bold"),
             bg=self.card_bg,
@@ -160,13 +173,24 @@ class App(tk.Tk):
         self.lbl_verdict.pack(anchor="w")
 
         self.lbl_risk = tk.Label(
-            self.summary_card,
+            summary_text,
             text="Select the original video and your candidate video to test if it bypasses Meta's detection filters.",
             font=("Segoe UI", 9),
             bg=self.card_bg,
             fg=self.text_dim
         )
         self.lbl_risk.pack(anchor="w", pady=(2, 0))
+
+        # Copies the full JSON payload of the most recent check (same shape as `--json-out`).
+        self.last_result = None
+        self.btn_copy_json = ttk.Button(
+            summary_row,
+            text="⧉ Copy JSON",
+            style="Secondary.TButton",
+            command=self.copy_json_result,
+            state=tk.DISABLED
+        )
+        self.btn_copy_json.pack(side=tk.RIGHT, anchor="ne", padx=(12, 0))
 
         # Layers Table
         table_frame = tk.Frame(container, bg=self.bg_color)
@@ -234,6 +258,16 @@ class App(tk.Tk):
         self.tree.item(item, values=values[:4] + ["✓"])
         self.after(1100, lambda: self.tree.exists(item) and self.tree.item(item, values=values))
 
+    def copy_json_result(self):
+        if self.last_result is None:
+            return
+        payload = json.dumps(self.last_result, indent=2, default=json_default)
+        self.clipboard_clear()
+        self.clipboard_append(payload)
+        self.update_idletasks()
+        self.btn_copy_json.configure(text="✓ Copied JSON")
+        self.after(1500, lambda: self.btn_copy_json.winfo_exists() and self.btn_copy_json.configure(text="⧉ Copy JSON"))
+
     def browse_original(self):
         f = filedialog.askopenfilename(
             title="Select Original Video",
@@ -272,6 +306,8 @@ class App(tk.Tk):
         self.btn_run.configure(state=tk.DISABLED)
         self.prog_bar.pack(side=tk.RIGHT, padx=(4, 0))
         self.prog_bar.start(10)
+        self.last_result = None
+        self.btn_copy_json.configure(state=tk.DISABLED)
         self.lbl_verdict.configure(text="ANALYZING VIDEOS ACROSS ALL DETECTION LAYERS...", fg="#60A5FA")
         self.lbl_risk.configure(text="Evaluating TMK+PDQF, audio spectral peaks, watermark invariance, and ASR cadence...")
         self.log("Running video probes and perceptual matching pipelines...")
@@ -298,6 +334,8 @@ class App(tk.Tk):
         self.prog_bar.stop()
         self.prog_bar.pack_forget()
         self.btn_run.configure(state=tk.NORMAL)
+        self.last_result = res
+        self.btn_copy_json.configure(state=tk.NORMAL, text="⧉ Copy JSON")
 
         # Clear table
         for item in self.tree.get_children():

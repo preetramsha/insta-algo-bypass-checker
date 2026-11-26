@@ -43,6 +43,7 @@ uvx ruff check .
 * Double-click **`launch_checker.vbs`** in Windows Explorer. It launches the clean dark-mode GUI silently without keeping a black terminal window open.
 * Select your original video, select your edited candidate video, and click **Run Multi-Layer Video Bypass Check**.
 * Each result row has a **`⧉` copy button** on the right (copies that row as `Layer | Metric | Threshold | Status`), and rows are colour-coded by result: red = flagged, green = cleared, amber = format penalty.
+* After a check finishes, the **`⧉ Copy JSON`** button in the verdict card copies the full result payload (same shape as `--json-out`).
 
 ### 2. Command Line / Headless Automation
 ```bash
