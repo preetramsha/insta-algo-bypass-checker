@@ -117,7 +117,7 @@ supplied original, *not* a probability of anything:
 
 ```
 index = 0.35·TMK + 0.25·audio + 0.12·semantic + 0.08·ASR
-      + 0.10·watermark + 0.05·padding + 0.05·provenance
+      + 0.02·watermark + 0.02·padding + 0.05·provenance
 ```
 
 | Component | Weight | Value fed into the formula |
@@ -126,15 +126,16 @@ index = 0.35·TMK + 0.25·audio + 0.12·semantic + 0.08·ASR
 | Audio fingerprint similarity | 0.25 | continuous score `[0,1]` |
 | Visual semantic similarity | 0.12 | cosine similarity `[0,1]` |
 | Speech cadence similarity | 0.08 | correlation `[0,1]` |
-| Third-party watermark | 0.10 | `1.0` if detected, else `0.0` |
-| Letterbox/pillarbox padding | 0.05 | `1.0` if detected, else `0.0` |
+| Third-party watermark (layer 6, low priority) | 0.02 | `1.0` if detected, else `0.0` |
+| Letterbox/pillarbox padding (layer 7, low priority) | 0.02 | `1.0` if detected, else `0.0` |
 | Suspicious provenance | 0.05 | `1.0` (strong) / `0.5` (weak) / `0.0` (none) |
 
 Special case: if the files are **byte-identical (MD5 match)**, the index is forced to `1.0`.
-Weights sum to exactly `1.0`, so a candidate that trips every signal reaches `1.0`.
+The weights sum to `0.89` because layers 6 and 7 are low priority; a candidate that trips
+every originality signal tops out at `0.89` unless it is byte-identical.
 
 The engine returns the value under both `similarity_index` and the legacy `risk_score` key; the
-CLI and GUI display it as `Similarity index: 35.6% (not a probability)`.
+CLI and GUI display it as `Similarity index: 27.6% (not a probability)`.
 
 ### Verdict bands
 
@@ -179,7 +180,7 @@ a post.
 
 ### Worked example (bundled test files)
 
-`test_orig.mp4` → `test_transformed.mp4` reports a 35.6% similarity index. The arithmetic:
+`test_orig.mp4` → `test_transformed.mp4` reports a 27.6% similarity index. The arithmetic:
 
 | Component | Value | Weighted |
 |---|---|---|
@@ -187,10 +188,10 @@ a post.
 | Audio | 0.01 | 0.0025 |
 | Semantic | 0.74 | 0.0888 |
 | ASR | 0.00 | 0.0000 |
-| Watermark | 1.00 (logo found) | 0.1000 |
+| Watermark | 1.00 (logo found) | 0.0200 |
 | Padding | 0.00 | 0.0000 |
 | Provenance | 1.00 (`lavf` muxer, strong) | 0.0500 |
-| **Total** | | **≈ 0.3568 → 35.6%** |
+| **Total** | | **≈ 0.2763 → 27.6%** |
 
 Signals fired: watermark (1) + provenance (1) = 2 → `strong_overlap`. Note that the *visual*
 evidence is graded `coincidence` (TMK 0.33, 129.6 bit Hamming), so the report is really saying
@@ -561,7 +562,7 @@ All knobs are module-level constants or literal thresholds in one function each:
 
 | What | Value | Where |
 |---|---|---|
-| Similarity weights | 0.35 / 0.25 / 0.12 / 0.08 / 0.10 / 0.05 / 0.05 | `checker_engine.run_originality_check` |
+| Similarity weights | 0.35 / 0.25 / 0.12 / 0.08 / 0.02 / 0.05 / 0.02 | `checker_engine.run_originality_check` |
 | Verdict bands | 0.35 low, 0.65 strong, ≥2 signals | same |
 | Evidence "partial" floors | 0.45 TMK / 0.10 audio / 0.55 semantic / 0.45 cadence | same |
 | Provenance weight | strong 1.0, weak 0.5 | same + `metadata_checker` |
@@ -575,8 +576,9 @@ All knobs are module-level constants or literal thresholds in one function each:
 | Padding bands | 15 % margins, mean < 15, std < 5 | `detect_aspect_ratio_and_padding` |
 | Scraper signatures | tag list | `metadata_checker.KNOWN_SCRAPER_TAGS` |
 
-Because the weights sum to 1.0, changing them is safe as long as they still sum to 1.0 —
-otherwise the index stops being a 0–100 % scale.
+The weights currently sum to `0.89` (layers 6 and 7 are intentionally low priority). Keep the
+sum at or below `1.0` so the index stays a 0–100 % scale; if you raise the low-priority weights
+back up, scale the others down to compensate.
 
 ---
 

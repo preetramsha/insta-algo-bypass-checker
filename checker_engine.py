@@ -191,15 +191,18 @@ def run_originality_check(original_video: str, candidate_video: str) -> dict:
     is_split_screen = semantic_res.get("split_screen_detected", False)
 
     # Weighted similarity index against the supplied original (0.0 - 1.0).
+    # Layers 6 (watermark) and 7 (padding) are deliberately low priority: they
+    # describe recommendation eligibility, not originality, so they barely move
+    # the index. They are still reported as penalties/flags.
     weights = {
         "exact": 1.0,
         "tmk": 0.35,
         "audio": 0.25,
         "semantic": 0.12,
         "asr": 0.08,
-        "watermark": 0.10,
+        "watermark": 0.02,
         "metadata": 0.05,
-        "padding": 0.05
+        "padding": 0.02
     }
 
     watermark_val = 1.0 if presentation_res["has_watermark"] else 0.0
